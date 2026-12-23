@@ -6,7 +6,9 @@
  *   2. vergelijkt per thuiswedstrijd in een gepubliceerde week met de officials op basketball.nl,
  *   3. toont een droge run en schrijft pas na "Doorvoeren",
  *   4. controleert daarna opnieuw en legt het resultaat vast in sync_log.
- * Daarnaast: spelers/teamindeling uit basketball.nl lezen en bondsnummer + NBB-teams aanvullen.
+ * Daarnaast: spelers/teamindeling uit basketball.nl lezen en bondsnummer + NBB-teams aanvullen,
+ * het wedstrijdprogramma lezen (nieuw/verplaatst) met de minimale scheidsrechterseis per divisie,
+ * en de scheidsrechterslicenties van de leden lezen.
  *
  * Het toegangstoken van de clubbeheer-sessie wordt alleen in het geheugen gebruikt: nooit gelogd of opgeslagen.
  * Hetzelfde geldt voor de sessie van de taakplanner: het script vraagt je in te loggen met het beheeraccount,
@@ -299,8 +301,159 @@
     return o;
   }
 
+  /* ---------- Wedstrijdimport ---------- */
+  /* Minimale eisen per competitie (NBB-tabel "Eisen scheidsrechters per competitie").
+     [eis scheidsrechter 1, eis scheidsrechter 2]; 'NBB' = de bond stelt aan; '' = vereniging (geen diploma vereist). */
+  const EIS = { BS3: ['BS3', 'BS3'], BS2: ['BS2', 'BS2'], MIX: ['BS3', 'BS2'], NBB: 'NBB', VER: ['', ''] };
+  const EISEN = {
+    // sleutel: leeftijdsgroep + geslacht (X = gemengd); per divisie: E(redivisie), P(romotie), 1, 2, 3, 4, 5
+    SEM: { E: 'NBB', P: 'NBB', 1: 'NBB', 2: 'NBB', 3: 'MIX', 4: 'BS2', 5: 'VER' },
+    SEV: { E: 'NBB', P: 'NBB', 1: 'NBB', 2: 'BS3', 3: 'MIX', 4: 'BS2', 5: 'VER' },
+    U22M: { E: 'NBB', 1: 'BS3', 2: 'BS2', 3: 'VER', 4: 'VER' },
+    U22V: { E: 'NBB', 1: 'BS3', 2: 'BS2', 3: 'VER', 4: 'VER' },
+    U18M: { E: 'NBB', 1: 'NBB', 2: 'BS2', 3: 'VER', 4: 'VER' },
+    U18V: { E: 'NBB', 1: 'BS3', 2: 'BS2', 3: 'VER', 4: 'VER' },
+    U16M: { E: 'NBB', 1: 'BS3', 2: 'BS2', 3: 'VER', 4: 'VER', 5: 'VER' },
+    U16V: { E: 'NBB', 1: 'BS3', 2: 'BS2', 3: 'VER', 4: 'VER', 5: 'VER' },
+    U14M: { E: 'NBB', 1: 'MIX', 2: 'BS2', 3: 'VER', 4: 'VER', 5: 'VER' },
+    U14V: { E: 'BS3', 1: 'MIX', 2: 'BS2', 3: 'VER', 4: 'VER', 5: 'VER' },
+    U12: { E: 'MIX', 1: 'MIX', 2: 'VER', 3: 'VER', 4: 'VER', 5: 'VER' },
+    U10: { 2: 'VER', 3: 'VER', 4: 'VER', 5: 'VER' },
+  };
+  /* Competitienaam -> { label, eis:[sr1,sr2]|null, nbb, klok, onbekend } */
+  function levelReq(compName) {
+    const n = String(compName || '');
+    const g = /vrouwen/i.test(n) ? 'V' : /gemengd/i.test(n) ? 'X' : /mannen/i.test(n) ? 'M' : '';
+    const u = n.match(/\bU\s?(\d{1,2})\b/i); const age = u ? Number(u[1]) : 0;
+    const sen = /senioren/i.test(n);
+    const dm = n.match(/\b([1-5])e\s+divisie/i);
+    const div = /eredivisie/i.test(n) ? 'E' : /promotiedivisie/i.test(n) ? 'P' : dm ? dm[1] : '';
+    const groep = sen ? 'SE' : age >= 20 ? 'U22' : age >= 18 ? 'U18' : age >= 16 ? 'U16' : age >= 14 ? 'U14' : age >= 12 ? 'U12' : age ? 'U10' : '';
+    const key = groep === 'U12' || groep === 'U10' ? groep : groep + (g === 'X' ? 'M' : g);
+    const code = EISEN[key] && EISEN[key][div];
+    const divLabel = div === 'E' ? 'eredivisie' : div === 'P' ? 'promotiedivisie' : div ? div + 'e divisie' : '';
+    const label = [sen ? (g || '') + 'SE' : age ? (g || '') + age : '', divLabel].filter(Boolean).join(' ') || n;
+    if (!code) return { label, eis: null, nbb: false, klok: false, onbekend: true };
+    // Schotklok: landelijke competities (behalve U10/8) en senioren 2e en 3e divisie
+    const klok = ['E', 'P', '1'].includes(div) || (sen && ['2', '3'].includes(div));
+    return { label, eis: code === 'NBB' ? null : EIS[code], nbb: code === 'NBB', klok, onbekend: false };
+  }
+  function eisLabel(lv) {
+    if (lv.onbekend) return 'niveau onbekend';
+    const t = lv.nbb ? 'bondsscheidsrechters' : !lv.eis[0] ? 'vereniging' : lv.eis[0] === lv.eis[1] ? '2x ' + lv.eis[0] : lv.eis.join(' + ');
+    return t + (lv.klok ? ' + schotklok' : '');
+  }
+  const LIC = { Beginner: 1, Gevorderd: 2, Ervaren: 3, BS2: 4, BS3: 5 };
+  const licRank = l => LIC[l] || 0;
+  const cleanTeam = s => String(s || '').replace(/\s*\*+\s*$/, '').trim();
+  const teamKey = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  /* Foys-wedstrijd -> taakplannervorm */
+  function fromFoys(m, compById) {
+    const name = (o, t) => cleanTeam([o && o.name, t && t.name].filter(Boolean).join(' - '));
+    const time = String(m.startTime || '').slice(0, 5);
+    return { nbbId: String(m.id), date: String(m.date || '').slice(0, 10), time: time === '00:00' ? '' : time,
+      homeTeam: name(m.homeOrganisation, m.homeTeam), awayTeam: name(m.awayOrganisation, m.awayTeam),
+      away: String(m.homeOrganisation && m.homeOrganisation.id || '').toLowerCase() !== CFG.org, status: m.status,
+      niveau: levelReq(compById[m.competitionId]) };
+  }
+  /* Minimale eis toepassen op een wedstrijd: alleen verhogen, nooit een hogere handmatige eis verlagen of de schotklok weghalen.
+     Uitwedstrijden krijgen niets. Geeft een nieuw object plus de lijst van wijzigingen. */
+  function applyLevel(match, lv) {
+    const out = Object.assign({}, match); const diff = [];
+    if (out.away) return { out, diff };
+    if (lv.eis) {
+      const ref = Object.assign({}, out.refLic || {}); let raised = false;
+      ['scheidsrechter1', 'scheidsrechter2'].forEach((k, i) => { if (licRank(lv.eis[i]) > licRank(ref[k])) { ref[k] = lv.eis[i]; raised = true; } });
+      if (raised) { out.refLic = ref; diff.push('eis ' + eisLabel({ eis: lv.eis })); }
+    }
+    if (lv.klok && !out.extra24) { out.extra24 = true; diff.push('schotklok'); }
+    return { out, diff };
+  }
+  /* Programma van basketball.nl tegen de taakplanner leggen, op NBB-wedstrijdnummer.
+     Bestaande wedstrijden houden hun id (en dus hun indeling). Er wordt nooit iets verwijderd. */
+  function planMatchImport(data, foysMatches, competitions, today) {
+    const compById = {}; (competitions || []).forEach(c => { compById[c.id] = c.name; });
+    const byNbb = {}; (data.wedstrijden || []).forEach(w => { if (w.nbbId) byNbb[String(w.nbbId)] = w; });
+    const res = { nieuw: [], gewijzigd: [], gelijk: 0, zonderTijd: [], nietGepland: [], verdwenen: [] };
+    const seen = new Set();
+    (foysMatches || []).forEach(raw => {
+      const f = fromFoys(raw, compById);
+      if (seen.has(f.nbbId)) return;
+      seen.add(f.nbbId);
+      const cur = byNbb[f.nbbId];
+      const taken = cur ? Object.values((data.indeling || {})[cur.id] || {}).filter(Boolean).length : 0;
+      if (f.status !== 'Planned') { res.nietGepland.push({ f, cur, taken }); return; }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date) || !f.time) { res.zonderTijd.push({ f, cur, taken }); return; }
+      if (!cur) {
+        const base = { id: '', away: f.away, date: f.date, time: f.time, nbbId: f.nbbId, homeTeam: f.homeTeam, awayTeam: f.awayTeam };
+        res.nieuw.push({ f, wed: applyLevel(base, f.niveau).out });
+        return;
+      }
+      const upd = Object.assign({}, cur); const diff = [];
+      if (cur.date !== f.date || cur.time !== f.time) { diff.push(cur.date + ' ' + (cur.time || '?') + ' \u2192 ' + f.date + ' ' + f.time); upd.date = f.date; upd.time = f.time; }
+      if (!!cur.away !== f.away) { diff.push(f.away ? 'thuis \u2192 uit' : 'uit \u2192 thuis'); upd.away = f.away; }
+      ['homeTeam', 'awayTeam'].forEach(k => { if (teamKey(cur[k]) !== teamKey(f[k])) { diff.push(cur[k] + ' \u2192 ' + f[k]); upd[k] = f[k]; } });
+      const lv = applyLevel(upd, f.niveau);
+      const all = diff.concat(lv.diff);
+      if (all.length) res.gewijzigd.push({ f, cur, wed: lv.out, diff: all, taken }); else res.gelijk++;
+    });
+    // Komende wedstrijden in de planner die niet meer in het programma staan (vandaag telt niet mee: die kan al gespeeld zijn)
+    res.verdwenen = (data.wedstrijden || []).filter(w => w.nbbId && w.date > today && !seen.has(String(w.nbbId)))
+      .map(w => ({ cur: w, taken: Object.values((data.indeling || {})[w.id] || {}).filter(Boolean).length }));
+    return res;
+  }
+  /* Gekozen wijzigingen toepassen; geeft de nieuwe wedstrijdenlijst terug. */
+  function mergeMatches(wedstrijden, plan, chosen) {
+    const ids = new Set(wedstrijden.map(w => w.id));
+    const freshId = () => { let i; do { i = uid(); } while (ids.has(i)); ids.add(i); return i; };
+    const upd = {}; plan.gewijzigd.filter(x => chosen.has(x.f.nbbId)).forEach(x => { upd[x.cur.id] = x.wed; });
+    return wedstrijden.map(w => upd[w.id] || w)
+      .concat(plan.nieuw.filter(x => chosen.has(x.f.nbbId)).map(x => Object.assign({}, x.wed, { id: freshId() })));
+  }
+
+  /* ---------- Licenties ---------- */
+  /* Kwalificatie op basketball.nl -> licentie in de taakplanner. Rolstoel, 3x3, trainers en spelregelbewijs tellen niet. */
+  function licenseFromTag(name) {
+    const v = String(name || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (/^basketbalscheidsrechter [345]( in opleiding)?$/.test(v) || /^scheidsrechter [ed]-diploma$/.test(v)
+      || /^scheidsrechterlicentie [345]\b/.test(v) || v === 'buitenlands scheidsrechterdiploma niveau 3') return 'BS3';
+    if (v === 'basketbalscheidsrechter 2' || v === 'scheidsrechter f-diploma' || v === 'buitenlands scheidsrechterdiploma niveau 2') return 'BS2';
+    return '';
+  }
+  /* Leden van basketball.nl tegen de spelers leggen, op bondsnummer en anders op een unieke exacte naam.
+     Alleen verhogen: een hogere licentie in de taakplanner blijft staan en wordt gemeld. */
+  function planLicenses(spelers, people, today) {
+    const byBn = {}; const byName = {};
+    people.forEach(m => {
+      const geldig = (m.federationPersonTags || []).filter(t => (!t.start || String(t.start).slice(0, 10) <= today) && (!t.cancellation || String(t.cancellation).slice(0, 10) > today))
+        .map(t => ({ naam: t.name, lic: licenseFromTag(t.name) })).filter(t => t.lic);
+      const best = geldig.slice().sort((a, b) => licRank(b.lic) - licRank(a.lic))[0];
+      const o = { naam: m.fullName, lic: best ? best.lic : '', diplomas: [...new Set(geldig.map(t => t.naam))] };
+      if (m.federationMembershipIdentifier) byBn[String(m.federationMembershipIdentifier)] = o;
+      const n = norm(m.fullName); (byName[n] = byName[n] || []).push(o);
+    });
+    const res = { wijzigen: [], hoger: [], nietGevonden: [], gelijk: 0 };
+    spelers.forEach(p => {
+      const nm = byName[norm(fullName(p))] || [];
+      const m = p.nbbId ? byBn[String(p.nbbId)] : nm.length === 1 ? nm[0] : null;
+      const row = { id: p.id, naam: fullName(p), team: p.team || '', nu: p.license || '' };
+      if (!m) { if (p.status !== 'inactive') res.nietGevonden.push(row); return; }
+      row.wordt = m.lic; row.diplomas = m.diplomas;
+      if (licRank(m.lic) > licRank(p.license)) res.wijzigen.push(row);
+      else if (licRank(p.license) >= 4 && licRank(p.license) > licRank(m.lic)) res.hoger.push(row);
+      else res.gelijk++;
+    });
+    const s = (a, b) => a.naam.localeCompare(b.naam); res.wijzigen.sort(s); res.hoger.sort(s); res.nietGevonden.sort(s);
+    return res;
+  }
+  function mergeLicenses(spelers, plan, chosen) {
+    const lic = {}; plan.wijzigen.filter(x => chosen.has(x.id)).forEach(x => { lic[x.id] = x.wordt; });
+    return spelers.map(p => lic[p.id] ? Object.assign({}, p, { license: lic[p.id] }) : p);
+  }
+
   const Core = { CFG, ROLE_OF_SLOT, ROLE_NAME, SLOT_LABEL, norm, fullName, nameMatches, splitName, mondayOf, isoLocal,
-    selectMatches, desiredSlots, buildPeople, planMatch, putBody, uniformRows, planPlayerImport, countTasks, planRemovePlayers, newSpelerFromMember, rowCurrent, asItems };
+    selectMatches, desiredSlots, buildPeople, planMatch, putBody, uniformRows, planPlayerImport, countTasks, planRemovePlayers, newSpelerFromMember, rowCurrent, asItems,
+    levelReq, eisLabel, planMatchImport, mergeMatches, licenseFromTag, planLicenses, mergeLicenses };
 
   if (typeof module !== 'undefined' && module.exports) { module.exports = Core; return; }
 
@@ -616,6 +769,43 @@
     return { season, teams, members: Object.values(byBn) };
   }
 
+  /* ===================== Wedstrijdimport ===================== */
+  /* Leest via dezelfde aanroepen als het scherm Wedstrijden van clubbeheer (eigen domein, met de sessie van de pagina). */
+  async function club(path) {
+    const res = await origFetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json', 'X-Cluster': 'cluster-default' } });
+    if (res.status === 401 || res.status === 403) throw new Error('basketball.nl weigert de sessie (' + res.status + '). Log opnieuw in en probeer het nog eens.');
+    if (!res.ok) throw new Error('basketball.nl: HTTP ' + res.status);
+    return res.json();
+  }
+  async function clubAll(path) {
+    const items = []; let total = 0;
+    do {
+      const r = await club(path + '&maxResultCount=200&skipCount=' + items.length);
+      const part = asItems(r); total = r.totalCount == null ? part.length : r.totalCount;
+      if (!part.length) break;
+      items.push(...part); await sleep(CFG.pauseMs);
+    } while (items.length < total);
+    if (items.length < total) throw new Error('Programma niet volledig gelezen (' + items.length + ' van ' + total + ')');
+    return items;
+  }
+  async function readProgramme(log) {
+    const season = asItems(await club('/competition/management-api/v1/seasons/lookup?sorting=name')).find(s => s.isActive);
+    if (!season) throw new Error('Geen actief seizoen gevonden op basketball.nl');
+    log('Seizoen: ' + season.name);
+    const competitions = await clubAll('/competition/club-user-api/v1/competitions?seasonId=' + encodeURIComponent(season.id));
+    log('Competities: ' + competitions.length);
+    const matches = await clubAll('/competition/management-api/v1/matches?showPast=false&showOnlyMatchesWithOrganisationsTeams=true&showMatchesWhereClubIsAwayTeam=true');
+    log('Toekomstige wedstrijden (thuis en uit): ' + matches.length);
+    if (!matches.length) throw new Error('Geen toekomstige wedstrijden gevonden op basketball.nl');
+    return { season, competitions, matches };
+  }
+  async function readPeople(log) {
+    const people = await clubAll('/foys/api/v1/management/people?sorting=lastName+asc&hasActiveMembership=true&skipActiveMembershipCheck=false&isUpForReview=false');
+    log('Actieve leden: ' + people.length);
+    if (!people.length || !people.some(m => Array.isArray(m.federationPersonTags))) throw new Error('Geen kwalificaties gevonden in de ledenlijst van basketball.nl');
+    return people;
+  }
+
   /* ===================== UI ===================== */
   if (root.__zoebasSync && root.__zoebasSync.show) { root.__zoebasSync.show(); return; }
   if (!/(^|\.)basketball\.nl$/.test(root.location.hostname)) {
@@ -637,7 +827,7 @@
     .p{position:fixed;top:12px;right:12px;bottom:12px;width:min(760px,calc(100vw - 24px));z-index:2147483646;background:#fff;color:#121722;
       font:13px/1.45 Inter,system-ui,-apple-system,Segoe UI,sans-serif;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden}
     .h{background:#13110a;color:#fff;border-bottom:3px solid #e0b000;padding:10px 14px;display:flex;align-items:center;gap:10px}
-    .h b{font-size:15px}.h .sp{flex:1}
+    .h{flex-wrap:wrap}.h b{font-size:15px}.h .sp{flex:1}
     .ses{font-size:11px;border-radius:999px;padding:1px 8px;background:#3a3a3a;color:#ddd}.ses.ok{background:#166534;color:#fff}.ses.bad{background:#991b1b;color:#fff}
     .login{max-width:340px}.login input{display:block;box-sizing:border-box;width:100%;font:inherit;color:#121722;background:#fff;border:1px solid #dfe4ec;border-radius:8px;padding:8px 10px;margin:0 0 8px}
     .login input:focus{outline:2px solid #e0b000;outline-offset:1px}
@@ -671,7 +861,7 @@
   </style>
   <div class="p">
     <div class="h"><b>Taakplanner \u2192 basketball.nl</b><span class="ses" id="ses">sessie \u2026</span><span class="ses bad" id="pls">planner: niet ingelogd</span><span class="sp"></span>
-      <div class="tabs"><button data-tab="off" class="on">Officials</button><button data-tab="spl">Spelers</button></div>
+      <div class="tabs"><button data-tab="off" class="on">Officials</button><button data-tab="spl">Spelers</button><button data-tab="wed">Wedstrijden</button><button data-tab="lic">Licenties</button></div>
       <button id="x" title="Sluiten">\u2715</button></div>
     <div class="b" id="body"></div>
     <div class="f" id="foot"></div>
@@ -680,12 +870,12 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtD = d => { const x = new Date(d + 'T00:00:00'); return x.toLocaleDateString('nl-NL', { weekday: 'short', day: '2-digit', month: '2-digit' }); };
   const matchUrl = id => 'https://club.basketball.nl/management/' + CFG.org + '/spas/competition/matches/' + encodeURIComponent(id);
-  const state = { tab: 'off', busy: false, run: null, done: null, imp: null, logLines: [] };
+  const state = { tab: 'off', busy: false, run: null, done: null, imp: null, wed: null, lic: null, logLines: [] };
   function log(s) { state.logLines.push(s); const el = $('#log'); if (el) { el.textContent = state.logLines.slice(-200).join('\n'); el.scrollTop = el.scrollHeight; } }
   function setBusy(b) { state.busy = b; sh.querySelectorAll('.f button').forEach(x => { x.disabled = b; }); }
   function fail(e) {
     setBusy(false); log('FOUT: ' + e.message);
-    if (e && e.needLogin) { state.run = null; state.imp = null; cached = null; return renderLogin(e.message); }
+    if (e && e.needLogin) { state.run = null; state.imp = null; state.wed = null; state.lic = null; cached = null; return renderLogin(e.message); }
     const el = $('#msg'); if (el) el.innerHTML = '<p class="err">' + esc(e.message) + '</p>';
   }
 
@@ -698,7 +888,7 @@
   let cached = null;
   async function ensureState() { if (!cached) cached = await loadState(); return cached; }
 
-  function render() { if (!SB) return renderLogin(); state.tab === 'off' ? renderOfficials() : renderSpelers(); }
+  function render() { if (!SB) return renderLogin(); state.tab === 'off' ? renderOfficials() : state.tab === 'wed' ? renderWedstrijden() : state.tab === 'lic' ? renderLicenties() : renderSpelers(); }
 
   /* ---------- Inloggen bij de taakplanner ---------- */
   function renderLogin(msg) {
@@ -717,7 +907,7 @@
       ev.preventDefault();
       const mail = $('#lm').value.trim(), pw = $('#lp').value;
       if (!mail || !pw) return;
-      const btn = $('#lb'); btn.disabled = true; btn.textContent = 'Bezig…'; $('#msg').innerHTML = '';
+      const btn = $('#lb'); btn.disabled = true; btn.textContent = 'Bezig\u2026'; $('#msg').innerHTML = '';
       try { await sbLogin(mail, pw); render(); }
       catch (e) {
         if (!$('#lf')) return;
@@ -869,6 +1059,122 @@
         $('#back2').onclick = () => renderSpelers();
       } catch (e) { fail(e); }
     };
+  }
+
+  /* ---------- Wedstrijden ---------- */
+  function renderWedstrijden() {
+    const body = $('#body'), foot = $('#foot');
+    if (state.wed) return renderWedPlan();
+    body.innerHTML = `<p>Leest het programma (thuis en uit) uit basketball.nl, alleen lezen, en vergelijkt het op wedstrijdnummer met de taakplanner.
+      Thuiswedstrijden krijgen de <b>minimale scheidsrechterseis</b> van hun divisie en zo nodig de schotklok. Een hogere eis die je zelf hebt ingesteld blijft staan.</p>
+      <p class="small muted">Verplaatste wedstrijden houden hun indeling. Wedstrijden zonder aanvangstijd worden overgeslagen. Er wordt niets verwijderd.</p>
+      <div id="msg"></div><div class="log" id="log"></div>`;
+    foot.innerHTML = '<button class="pri" id="wread">Programma lezen (droge run)</button>';
+    $('#wread').onclick = async () => {
+      setBusy(true); state.logLines = []; log('Lezen gestart');
+      try {
+        cached = null; const data = await ensureState();
+        const src = await readProgramme(log);
+        state.wed = { src, plan: planMatchImport(data, src.matches, src.competitions, isoLocal(new Date())) };
+        setBusy(false); renderWedPlan();
+      } catch (e) { fail(e); }
+    };
+  }
+  function renderWedPlan() {
+    const plan = state.wed.plan, body = $('#body'), foot = $('#foot');
+    const teams = x => esc(x.homeTeam) + ' \u2013 ' + esc(x.awayTeam);
+    const when = x => esc(fmtD(x.date)) + ' ' + esc(x.time || '');
+    const link = id => `<a href="${matchUrl(id)}" target="_blank" rel="noopener">${esc(id)}</a>`;
+    const eis = f => f.away ? '<span class="muted">uit</span>' : esc(f.niveau.label) + '<div class="' + (f.niveau.onbekend || f.niveau.nbb ? 'warn' : 'small muted') + '">' + esc(eisLabel(f.niveau)) + '</div>';
+    const box = f => `<input type="checkbox" data-wed="${esc(f.nbbId)}" aria-label="${esc(f.homeTeam + ' - ' + f.awayTeam)}" checked>`;
+    const nTaken = n => n ? `<div class="warn">let op: ${n} ${n === 1 ? 'taak' : 'taken'} ingedeeld</div>` : '';
+    const lijst = (titel, rows, uitleg) => rows.length ? `<p><b>${titel} (${rows.length})</b> \u2014 ${uitleg}</p><table><tbody>${rows.map(r => { const x = r.f || r.cur; return `<tr><td>${when(x)}</td><td>${teams(x)}${nTaken(r.taken)}</td><td>${link(x.nbbId)}</td></tr>`; }).join('')}</tbody></table>` : '';
+    const thuis = plan.nieuw.filter(x => !x.f.away).length;
+    body.innerHTML = `<div class="sum"><span>${plan.nieuw.length} nieuw (${thuis} thuis, ${plan.nieuw.length - thuis} uit)</span><span>${plan.gewijzigd.length} gewijzigd</span><span>${plan.gelijk} gelijk</span>
+      <span>${plan.zonderTijd.length} zonder tijd</span>${plan.verdwenen.length ? `<span class="err">${plan.verdwenen.length} niet meer in programma</span>` : ''}</div>
+      ${plan.gewijzigd.length ? `<p><b>Gewijzigd</b></p><table><thead><tr><th></th><th>Wedstrijd</th><th>Wijziging</th><th>Nr.</th></tr></thead><tbody>${plan.gewijzigd.map(x => `<tr><td>${box(x.f)}</td><td>${teams(x.wed)}</td><td>${x.diff.map(esc).join('<br>')}${nTaken(x.taken)}</td><td>${link(x.f.nbbId)}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${plan.nieuw.length ? `<p><b>Nieuw</b></p><table><thead><tr><th></th><th>Datum</th><th>Wedstrijd</th><th>Niveau en eis</th><th>Nr.</th></tr></thead><tbody>${plan.nieuw.map(x => `<tr><td>${box(x.f)}</td><td>${when(x.f)}</td><td>${teams(x.wed)}</td><td>${eis(x.f)}</td><td>${link(x.f.nbbId)}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${lijst('Zonder aanvangstijd', plan.zonderTijd, 'worden overgeslagen; komen mee zodra er een tijd bekend is.')}
+      ${lijst('Niet gepland', plan.nietGepland, 'hebben op basketball.nl een andere status; worden overgeslagen.')}
+      ${lijst('Niet meer in het programma', plan.verdwenen, 'staan wel in de taakplanner. Controleer en verwijder ze daar zelf.')}
+      ${plan.nieuw.length + plan.gewijzigd.length ? '' : '<p>De taakplanner is bij: geen nieuwe of gewijzigde wedstrijden.</p>'}
+      <div id="msg"></div><div class="log" id="log"></div>`;
+    log('Droge run klaar');
+    foot.innerHTML = `<button id="back">Terug</button><span style="flex:1"></span>${plan.nieuw.length + plan.gewijzigd.length ? '<button class="pri" id="wsave">Doorvoeren in taakplanner</button>' : ''}`;
+    $('#back').onclick = () => { state.wed = null; renderWedstrijden(); };
+    if ($('#wsave')) $('#wsave').onclick = async () => {
+      const chosen = new Set([...sh.querySelectorAll('[data-wed]:checked')].map(i => i.dataset.wed));
+      if (!chosen.size) { $('#msg').innerHTML = '<p class="muted">Vink eerst wedstrijden aan.</p>'; return; }
+      setBusy(true);
+      try {
+        // Vers inlezen vlak voor het schrijven, en alleen schrijven als niemand er intussen aan zat (updated_at).
+        const row = await readLocked('wedstrijden');
+        cached = null; const data = await ensureState();
+        const vers = planMatchImport(Object.assign({}, data, { wedstrijden: row.data }), state.wed.src.matches, state.wed.src.competitions, isoLocal(new Date()));
+        const lijstNieuw = mergeMatches(row.data, vers, chosen);
+        const nN = vers.nieuw.filter(x => chosen.has(x.f.nbbId)).length, nG = vers.gewijzigd.filter(x => chosen.has(x.f.nbbId)).length;
+        await writeLocked('wedstrijden', row, lijstNieuw);
+        state.wed = null; cached = null; setBusy(false);
+        $('#body').innerHTML = `<p>Opgeslagen in de taakplanner: <b>${nN}</b> toegevoegd, <b>${nG}</b> bijgewerkt (${lijstNieuw.length} wedstrijden totaal). Er is een backup (JSON) gedownload.</p><div class="log" id="log"></div>`;
+        log('Klaar'); $('#foot').innerHTML = '<button id="back2">Opnieuw lezen</button>'; $('#back2').onclick = () => renderWedstrijden();
+      } catch (e) { fail(e); }
+    };
+  }
+
+  /* ---------- Licenties ---------- */
+  function renderLicenties() {
+    const body = $('#body'), foot = $('#foot');
+    if (state.lic) return renderLicPlan();
+    body.innerHTML = `<p>Leest de scheidsrechtersdiploma's van alle actieve leden uit basketball.nl, alleen lezen, en vergelijkt ze met het niveau van de spelers in de taakplanner.</p>
+      <p class="small muted">F-diploma en Basketbalscheidsrechter 2 worden BS2; E-diploma en Basketbalscheidsrechter 3 of hoger worden BS3. Verlopen diploma's tellen niet mee. Een niveau wordt alleen verhoogd, nooit verlaagd.</p>
+      <div id="msg"></div><div class="log" id="log"></div>`;
+    foot.innerHTML = '<button class="pri" id="lread">Licenties lezen (droge run)</button>';
+    $('#lread').onclick = async () => {
+      setBusy(true); state.logLines = []; log('Lezen gestart');
+      try {
+        cached = null; const data = await ensureState(); const people = await readPeople(log);
+        state.lic = { people, plan: planLicenses(data.spelers, people, isoLocal(new Date())) };
+        setBusy(false); renderLicPlan();
+      } catch (e) { fail(e); }
+    };
+  }
+  function renderLicPlan() {
+    const plan = state.lic.plan, body = $('#body'), foot = $('#foot');
+    const dip = x => esc((x.diplomas || []).join(', ') || '\u2014');
+    body.innerHTML = `<div class="sum"><span>${plan.wijzigen.length} te verhogen</span><span>${plan.gelijk} gelijk</span><span>${plan.hoger.length} hoger in taakplanner</span><span>${plan.nietGevonden.length} niet gevonden</span></div>
+      ${plan.wijzigen.length ? `<p><b>Te verhogen</b></p><table><thead><tr><th></th><th>Speler</th><th>Nu</th><th>Wordt</th><th>Diploma op basketball.nl</th></tr></thead><tbody>${plan.wijzigen.map(x => `<tr><td><input type="checkbox" data-lic="${esc(x.id)}" aria-label="${esc(x.naam)}" checked></td><td>${esc(x.naam)} <span class="muted small">${esc(x.team)}</span></td><td>${esc(x.nu || '\u2014')}</td><td><b>${esc(x.wordt)}</b></td><td>${dip(x)}</td></tr>`).join('')}</tbody></table>` : '<p>De licenties in de taakplanner zijn bij.</p>'}
+      ${plan.hoger.length ? `<p><b>Hoger in de taakplanner</b> \u2014 blijft staan; controleer of dit klopt.</p><table><thead><tr><th>Speler</th><th>Taakplanner</th><th>basketball.nl</th></tr></thead><tbody>${plan.hoger.map(x => `<tr><td>${esc(x.naam)} <span class="muted small">${esc(x.team)}</span></td><td>${esc(x.nu)}</td><td>${dip(x)}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${plan.nietGevonden.length ? `<p><b>Niet gevonden</b> bij de actieve leden (niets gewijzigd): ${plan.nietGevonden.map(x => esc(x.naam)).join(', ')}.</p>` : ''}
+      <div id="msg"></div><div class="log" id="log"></div>`;
+    log('Droge run klaar');
+    foot.innerHTML = `<button id="back">Terug</button><span style="flex:1"></span>${plan.wijzigen.length ? '<button class="pri" id="lsave">Opslaan in taakplanner</button>' : ''}`;
+    $('#back').onclick = () => { state.lic = null; renderLicenties(); };
+    if ($('#lsave')) $('#lsave').onclick = async () => {
+      const chosen = new Set([...sh.querySelectorAll('[data-lic]:checked')].map(i => i.dataset.lic));
+      if (!chosen.size) { $('#msg').innerHTML = '<p class="muted">Vink eerst spelers aan.</p>'; return; }
+      setBusy(true);
+      try {
+        const row = await readLocked('spelers');
+        const vers = planLicenses(row.data, state.lic.people, isoLocal(new Date()));
+        const n = vers.wijzigen.filter(x => chosen.has(x.id)).length;
+        await writeLocked('spelers', row, mergeLicenses(row.data, vers, chosen));
+        state.lic = null; cached = null; setBusy(false);
+        $('#body').innerHTML = `<p>Opgeslagen in de taakplanner: licentie van <b>${n}</b> speler(s) bijgewerkt. Er is een backup (JSON) gedownload.</p><div class="log" id="log"></div>`;
+        log('Klaar'); $('#foot').innerHTML = '<button id="back2">Opnieuw lezen</button>'; $('#back2').onclick = () => renderLicenties();
+      } catch (e) { fail(e); }
+    };
+  }
+
+  /* Lijst vers inlezen en alleen terugschrijven als niemand er intussen aan zat (updated_at), met een backup vooraf. */
+  async function readLocked(key) {
+    const row = (await sb('GET', 'app_state?select=data,updated_at&key=eq.' + key))[0];
+    if (!row || !Array.isArray(row.data)) throw new Error('Geen ' + key + ' gevonden in de taakplanner');
+    return row;
+  }
+  async function writeLocked(key, row, data) {
+    downloadJson('taakplanner-backup-' + key + '-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.json', row.data);
+    const saved = await sb('PATCH', 'app_state?key=eq.' + key + '&updated_at=eq.' + encodeURIComponent(row.updated_at) + '&select=key', { data, updated_at: new Date().toISOString() }, 'return=representation');
+    if (!saved || !saved.length) throw new Error('De gegevens (' + key + ') zijn intussen in de taakplanner gewijzigd; er is niets opgeslagen. Lees opnieuw en probeer het nog eens.');
   }
 
   function downloadJson(name, obj) {

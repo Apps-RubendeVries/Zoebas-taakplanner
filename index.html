@@ -513,7 +513,7 @@ function nbbCardHtml(){
   let last='';Object.values(app.nbbSync||{}).forEach(o=>Object.values(o).forEach(r=>{if(r.tijdstip>last)last=r.tijdstip;}));
   const lastTxt=last?new Date(last).toLocaleString('nl-NL',{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'nog nooit';
   return `<div class="card"><div class="section-h"><h3>Koppeling basketball.nl</h3><span class="badge neutral">laatste sync: ${esc(lastTxt)}</span></div>
-  <p class="hint">Zet de officials uit gepubliceerde weken door naar club.basketball.nl en haal bondsnummers en NBB-teams op. Er wordt pas iets geschreven na een droge run en jouw bevestiging. ${met} van ${sp.length} spelers hebben een bondsnummer.</p>
+  <p class="hint">Zet de officials uit gepubliceerde weken door naar club.basketball.nl en haal bondsnummers, NBB-teams, het wedstrijdprogramma en scheidsrechterslicenties op. Er wordt pas iets geschreven na een droge run en jouw bevestiging. ${met} van ${sp.length} spelers hebben een bondsnummer.</p>
   ${u?`<div class="toolbar" style="align-items:center;gap:12px;flex-wrap:wrap"><a class="btn primary" href="${esc(bookmarkletHref())}" onclick="toast('Sleep deze knop naar je bladwijzerbalk');return false;" draggable="true"><i data-lucide="refresh-cw"></i> Zoebas sync</a><span class="small faint">Sleep de knop naar je bladwijzerbalk. Open daarna club.basketball.nl (ingelogd in clubbeheer) en klik op de bladwijzer.</span></div>`
     :`<p class="small" style="color:var(--warn)">Open de taakplanner via de gehoste https-versie om de bladwijzer te maken (sync.js moet naast index.html staan).</p>`}
   </div>`;
