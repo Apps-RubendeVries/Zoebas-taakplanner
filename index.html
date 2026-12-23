@@ -575,7 +575,7 @@ function applyPreset(p){
   render();
 }
 function licRank(l){return l==='BS3'?5:l==='BS2'?4:l==='Ervaren'?3:l==='Gevorderd'?2:l==='Beginner'?1:0}
-function mapLicense(raw){const v=String(raw||'').toLowerCase().replace(/\s+/g,' ').trim();if(!v)return'';if(v==='bs3')return'BS3';if(v==='bs2')return'BS2';const bs3=['basketbalscheidsrechter 4 in opleiding','basketbalscheidsrechter 3 in opleiding','basketbalscheidsrechter 3','scheidsrechter e-diploma'];const bs2=['basketbalscheidsrechter 2','scheidsrechter f-diploma'];if(bs3.includes(v))return'BS3';if(bs2.includes(v))return'BS2';return''}
+function mapLicense(raw){const v=String(raw||'').toLowerCase().replace(/\s+/g,' ').trim();if(!v)return'';if(v==='bs3')return'BS3';if(v==='bs2')return'BS2';const _m=v.match(/^basketball? ?scheidsrechter ([2-5])\b/);if(_m)return _m[1]==='2'?'BS2':'BS3';const bs3=['basketbalscheidsrechter 4 in opleiding','basketbalscheidsrechter 3 in opleiding','basketbalscheidsrechter 3','scheidsrechter e-diploma'];const bs2=['basketbalscheidsrechter 2','scheidsrechter f-diploma'];if(bs3.includes(v))return'BS3';if(bs2.includes(v))return'BS2';return''}
 function licenseMeets(playerLic,req){return licRank(playerLic)>=licRank(req)}
 // Vaste licentie-eis per eigen team (Instellingen, standaard 'M16-1: BS2'): geldt voor beide scheidsrechters bij elke thuiswedstrijd van dat team.
 function teamLicRules(){const v=app.data.instellingen.teamLicenties;return String(v===undefined||v===null?'M16-1: BS2':v).split(/[,;]+/).map(x=>{const m=x.match(/^\s*(.+?)\s*[:=]\s*(bs2|bs3)\s*$/i);return m?{team:m[1],lic:m[2].toUpperCase()}:null}).filter(Boolean)}

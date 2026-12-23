@@ -415,9 +415,12 @@
   /* Kwalificatie op basketball.nl -> licentie in de taakplanner. Rolstoel, 3x3, trainers en spelregelbewijs tellen niet. */
   function licenseFromTag(name) {
     const v = String(name || '').toLowerCase().replace(/\s+/g, ' ').trim();
-    if (/^basketbalscheidsrechter [345]( in opleiding)?$/.test(v) || /^scheidsrechter [ed]-diploma$/.test(v)
-      || /^scheidsrechterlicentie [345]\b/.test(v) || v === 'buitenlands scheidsrechterdiploma niveau 3') return 'BS3';
-    if (v === 'basketbalscheidsrechter 2' || v === 'scheidsrechter f-diploma' || v === 'buitenlands scheidsrechterdiploma niveau 2') return 'BS2';
+    if (/rolstoel|3x3/.test(v)) return '';
+    // Basketball.nl schrijft het wisselend: "Basketbalscheidsrechter 2", "Basketbal Scheidsrechter 3 - Diploma", "Basketball Scheidsrechter 3 - In Opleiding"
+    const m = v.match(/^basketball? ?scheidsrechter ([2-5])\b/) || v.match(/^scheidsrechterlicentie ([3-5])\b/) || v.match(/^buitenlands scheidsrechters?diploma niveau ([2-5])\b/);
+    if (m) return m[1] === '2' ? 'BS2' : 'BS3';
+    if (/^scheidsrechter [ed]-diploma$/.test(v)) return 'BS3';
+    if (v === 'scheidsrechter f-diploma') return 'BS2';
     return '';
   }
   /* Leden van basketball.nl tegen de spelers leggen, op bondsnummer en anders op een unieke exacte naam.
@@ -827,7 +830,7 @@
     .p{position:fixed;top:12px;right:12px;bottom:12px;width:min(760px,calc(100vw - 24px));z-index:2147483646;background:#fff;color:#121722;
       font:13px/1.45 Inter,system-ui,-apple-system,Segoe UI,sans-serif;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden}
     .h{background:#13110a;color:#fff;border-bottom:3px solid #e0b000;padding:10px 14px;display:flex;align-items:center;gap:10px}
-    .h{flex-wrap:wrap}.h b{font-size:15px}.h .sp{flex:1}
+    .h{flex-wrap:wrap}.h .tabs{order:9;flex-basis:100%}.h b{font-size:15px}.h .sp{flex:1}
     .ses{font-size:11px;border-radius:999px;padding:1px 8px;background:#3a3a3a;color:#ddd}.ses.ok{background:#166534;color:#fff}.ses.bad{background:#991b1b;color:#fff}
     .login{max-width:340px}.login input{display:block;box-sizing:border-box;width:100%;font:inherit;color:#121722;background:#fff;border:1px solid #dfe4ec;border-radius:8px;padding:8px 10px;margin:0 0 8px}
     .login input:focus{outline:2px solid #e0b000;outline-offset:1px}
@@ -1126,7 +1129,7 @@
     const body = $('#body'), foot = $('#foot');
     if (state.lic) return renderLicPlan();
     body.innerHTML = `<p>Leest de scheidsrechtersdiploma's van alle actieve leden uit basketball.nl, alleen lezen, en vergelijkt ze met het niveau van de spelers in de taakplanner.</p>
-      <p class="small muted">F-diploma en Basketbalscheidsrechter 2 worden BS2; E-diploma en Basketbalscheidsrechter 3 of hoger worden BS3. Verlopen diploma's tellen niet mee. Een niveau wordt alleen verhoogd, nooit verlaagd.</p>
+      <p class="small muted">F-diploma en Basketbalscheidsrechter 2 worden BS2; E-diploma en Basketbalscheidsrechter 3 (ook in opleiding) of hoger worden BS3. Verlopen diploma's tellen niet mee. Een niveau wordt alleen verhoogd, nooit verlaagd.</p>
       <div id="msg"></div><div class="log" id="log"></div>`;
     foot.innerHTML = '<button class="pri" id="lread">Licenties lezen (droge run)</button>';
     $('#lread').onclick = async () => {
